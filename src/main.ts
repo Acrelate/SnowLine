@@ -2,12 +2,31 @@ import * as THREE from "three";
 import { smooth01 } from "./noise";
 import { createEnv, PALETTE_STEP } from "./environment";
 import { createTerrain, terrainHeight, terrainNormal, meanderX, findStart } from "./terrain";
+import { gpuHeight, gpuMeander, gpuNormal, gpuStart } from "./gpu/heightfield";
+import { createGpuRenderer, type GpuRenderer } from "./gpu/renderer";
 import { createSkier } from "./skier";
 import { createSpray } from "./spray";
 import { SkiAudio } from "./audio";
 import { createControls, type GameAction } from "./input";
 
 const $ = (id: string) => document.getElementById(id)!;
+
+/* ---------- 渲染路径选择：WebGPU 光线步进（致敬思路）或 three.js 传统路径 ---------- */
+const GPU_MODE = !location.search.includes("legacy") &&
+  !!(navigator as Navigator & { gpu?: unknown }).gpu;
+
+// GPU 模式：物理 / 布点使用高度场 TS 镜像（与 WGSL 同式同常量）
+const worldH = GPU_MODE ? gpuHeight : terrainHeight;
+const worldMeander = GPU_MODE ? gpuMeander : meanderX;
+const worldStart = GPU_MODE ? gpuStart : findStart;
+const _wn = new THREE.Vector3();
+function worldNormal(x: number, z: number): THREE.Vector3 {
+  if (GPU_MODE) {
+    const n = gpuNormal(x, z);
+    return _wn.set(n.x, n.y, n.z);
+  }
+  return terrainNormal(x, z);
+}
 
 /* ---------- 渲染基线 ---------- */
 const coarse = matchMedia("(pointer: coarse)").matches;
@@ -16,6 +35,7 @@ const renderer = new THREE.WebGLRenderer({
   antialias: true,
   powerPreference: "high-performance",
   preserveDrawingBuffer: true, // 隐藏页 / 截图时也能读到帧缓冲
+  alpha: true,
 });
 renderer.setPixelRatio(Math.min(devicePixelRatio, highQuality ? 2 : 1.5));
 renderer.setSize(innerWidth, innerHeight);
@@ -23,13 +43,23 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.shadowMap.enabled = highQuality;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+if (GPU_MODE) {
+  // three 画布变为透明覆盖层，叠在 WebGPU 画布上
+  renderer.domElement.style.cssText = "position:fixed;inset:0;z-index:1;";
+  renderer.setClearColor(0x000000, 0);
+}
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(64, innerWidth / innerHeight, 0.1, 4000);
 
+let gpuRenderer: GpuRenderer | null = null;
+
 const env = createEnv(scene);
-const terrain = createTerrain(scene);
+env.setOverlay(GPU_MODE);
+const terrain = createTerrain(scene, GPU_MODE
+  ? { heightFn: gpuHeight, meanderFn: gpuMeander, groundMeshes: false }
+  : {});
 const skierRig = createSkier(scene);
 const spray = createSpray(scene);
 const audio = new SkiAudio();
@@ -79,7 +109,7 @@ try {
 } catch { /* 隐私模式忽略 */ }
 
 function resetRun() {
-  const start = findStart(); // 雪沟里找一段持续下坡
+  const start = worldStart(); // 雪沟里找一段持续下坡
   sk.x = start.x;
   sk.z = start.z;
   sk.y = start.y;
@@ -124,9 +154,14 @@ function sanityCheck() {
       heading: sk.heading, grounded: sk.grounded, drop: sk.drop,
     });
   }
-  sk.x = clamp(Number.isFinite(sk.x) ? sk.x : 0, -232, 232);
+  if (GPU_MODE) {
+    const c = worldMeander(Number.isFinite(sk.z) ? sk.z : 0);
+    sk.x = c + clamp(Number.isFinite(sk.x) ? sk.x - c : 0, -150, 150);
+  } else {
+    sk.x = clamp(Number.isFinite(sk.x) ? sk.x : 0, -232, 232);
+  }
   sk.z = Number.isFinite(sk.z) ? clamp(sk.z, -1e5, 1e5) : 0;
-  sk.y = terrainHeight(sk.x, sk.z);
+  sk.y = worldH(sk.x, sk.z);
   sk.vx = 0;
   sk.vz = Math.min(sk.vz, -4) || -6;
   sk.vy = 0;
@@ -150,7 +185,7 @@ function stepPhysics(dt: number) {
   const rightX = Math.cos(sk.heading);
   const rightZ = -Math.sin(sk.heading);
 
-  const groundY = terrainHeight(sk.x, sk.z);
+  const groundY = worldH(sk.x, sk.z);
   // 速度以世界系存储（vx, vz），按当前朝向分解出前向 / 侧向分量。
   // 这样空中转弯不会“拖拽”速度矢量，侧向速度也不会凭空累积。
   let fwd = sk.vx * dirX + sk.vz * dirZ;
@@ -162,8 +197,8 @@ function stepPhysics(dt: number) {
   const turnRate = TURN_BASE * speedK * (1 + sCarve.v * 0.45) * (sk.grounded ? 1 : 0.5);
   if (sk.crashT <= 0) sk.heading -= sTurn.v * turnRate * dt;
 
-  const pitchF = (groundY - terrainHeight(sk.x + dirX * 1.6, sk.z + dirZ * 1.6)) / 1.6;
-  const pitchR = (groundY - terrainHeight(sk.x + rightX * 1.6, sk.z + rightZ * 1.6)) / 1.6;
+  const pitchF = (groundY - worldH(sk.x + dirX * 1.6, sk.z + dirZ * 1.6)) / 1.6;
+  const pitchR = (groundY - worldH(sk.x + rightX * 1.6, sk.z + rightZ * 1.6)) / 1.6;
 
   if (sk.grounded) {
     /* 沿坡加速 / 摩擦 / 风阻 */
@@ -214,25 +249,27 @@ function stepPhysics(dt: number) {
   sk.x += sk.vx * dt;
   sk.z += sk.vz * dt;
 
-  /* 谷壁软约束：缓冲区渐进减速，边界上弹回，避免沿壁面上抛 */
-  const LIMIT = 236;
-  const SOFT = 204;
-  const ax = Math.abs(sk.x);
+  /* 谷壁软约束：缓冲区渐进减速，边界上弹回，避免沿壁面上抛
+     GPU 模式雪道中心随 meander 蜿蜒，边界相对中心线计算 */
+  const center = worldMeander(sk.z);
+  const LIMIT = GPU_MODE ? 150 : 236;
+  const SOFT = GPU_MODE ? 110 : 204;
+  const ax = Math.abs(sk.x - center);
   if (ax > SOFT) {
     const wallK = smooth01((ax - SOFT) / (LIMIT - SOFT));
     const damp = Math.exp(-wallK * 7 * dt);
     sk.vx *= damp;
     sk.vz *= damp;
-    sk.vx -= Math.sign(sk.x) * wallK * 10 * dt; // 轻轻往沟里推
+    sk.vx -= Math.sign(sk.x - center) * wallK * 10 * dt; // 轻轻往沟里推
   }
   if (ax > LIMIT) {
-    sk.x = Math.sign(sk.x) * LIMIT;
+    sk.x = center + Math.sign(sk.x - center) * LIMIT;
     sk.vx *= -0.2;
     sk.vz *= 0.5;
     sk.vyF = 0;
   }
 
-  const newGround = terrainHeight(sk.x, sk.z);
+  const newGround = worldH(sk.x, sk.z);
 
   if (sk.grounded) {
     // 贴地轨迹与地面的间隙拉大 → 自然腾空（跳台 / 雪包凸缘）
@@ -442,7 +479,7 @@ function updateCamera(dt: number, t: number) {
   camLook.lerp(_v2.set(lx, ly, lz), kl);
 
   // 防止镜头钻进雪里（腾空时贴得更低，避免被身后上坡抬走）
-  const camGround = terrainHeight(camPos.x, camPos.z);
+  const camGround = worldH(camPos.x, camPos.z);
   const minY = camGround + (sk.grounded ? 1.5 : 0.8);
   if (camPos.y < minY) camPos.y += (minY - camPos.y) * Math.min(1, dt * 10);
 
@@ -474,7 +511,7 @@ function updateCamera(dt: number, t: number) {
 
 /* ---------- 标题页漫游镜头 ---------- */
 function titleCamera(t: number) {
-  const gy = terrainHeight(sk.x, sk.z);
+  const gy = worldH(sk.x, sk.z);
   const a = t * 0.14;
   camera.position.set(sk.x + Math.cos(a) * 26, gy + 12 + Math.sin(t * 0.3) * 2, sk.z + Math.sin(a) * 26);
   camera.lookAt(sk.x, gy + 2, sk.z);
@@ -676,7 +713,7 @@ function tickFrame(now: number) {
   terrain.pump(state === "title" ? 14 : 5);
 
   // 滑雪者姿态与朝向
-  const groundY = terrainHeight(sk.x, sk.z);
+  const groundY = worldH(sk.x, sk.z);
   const speed = Math.hypot(sk.fwd, sk.lat);
   const pose = {
     crouch: clamp(0.18 + sBrake.v * 0.28 + sCarve.v * 0.22 + (1 - clamp(speed / 30, 0, 1)) * 0.12, 0, 0.85),
@@ -692,7 +729,7 @@ function tickFrame(now: number) {
   skierRig.update(pose, dt, t);
 
   // 贴地 + 朝向（上方向平滑贴住坡面）
-  _tmpN.copy(terrainNormal(sk.x, sk.z));
+  _tmpN.copy(worldNormal(sk.x, sk.z));
   const alignK = sk.grounded ? 1 - Math.exp(-dt * 9) : 1 - Math.exp(-dt * 0.9);
   upSmooth.lerp(_tmpN, alignK).normalize();
   _q1.setFromUnitVectors(UP, upSmooth);
@@ -726,14 +763,53 @@ function tickFrame(now: number) {
   }
   // pause：画面定格，只继续渲染
 
+  // WebGPU 光线步进画面（three.js 内容画在其上的透明层）
+  if (gpuRenderer && state !== "pause") {
+    camera.updateMatrixWorld();
+    const e = camera.matrixWorld.elements;
+    const gu = env.gpuUniforms();
+    gpuRenderer.frame({
+      // 高度场以公里为单位：相机位置换算（m → km）
+      camPos: { x: camera.position.x / 1000, y: camera.position.y / 1000, z: camera.position.z / 1000 },
+      camRight: { x: e[0], y: e[1], z: e[2] },
+      camUp: { x: e[4], y: e[5], z: e[6] },
+      camFwd: { x: -e[8], y: -e[9], z: -e[10] },
+      tanHalfFov: Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2),
+      aspect: camera.aspect,
+      time: t,
+      exposure: gu.exposure,
+      sunDir: { x: gu.sunDir.x, y: gu.sunDir.y, z: gu.sunDir.z },
+      sunI: gu.sunI,
+      sunColor: gu.sunColor,
+      skyTop: gu.skyTop,
+      skyMid: gu.skyMid,
+      skyBot: gu.skyBot,
+      haze: gu.haze,
+      stars: gu.stars,
+      night: gu.night,
+        cloudAmt: Math.min(1, gu.snow * 0.42),
+      fogDensity: gu.fogDensity,
+    }, innerWidth, innerHeight);
+  }
+
   renderer.render(scene, camera);
 }
 
 /* ---------- 启动 ---------- */
-resetRun();
-terrain.update(0, 0);
-terrain.pump(120); // 首帧多建几块，避免标题页空地面
-requestAnimationFrame(frame);
+(async () => {
+  if (GPU_MODE) {
+    gpuRenderer = await createGpuRenderer(document.body);
+    if (!gpuRenderer) {
+      // 无 WebGPU：回退传统渲染路径
+      location.replace(location.pathname + "?legacy");
+      return;
+    }
+  }
+  resetRun();
+  terrain.update(0, 0);
+  terrain.pump(120); // 首帧多建几块，避免标题页空地面
+  requestAnimationFrame(frame);
+})();
 
 // 调试钩子（供自动化测试读取状态；隐藏标签页中 RAF 被节流时可用 step 手动推帧）
 (window as unknown as Record<string, unknown>).__SNOW = {
@@ -749,7 +825,9 @@ requestAnimationFrame(frame);
   start: () => startRide(),
   ghost: (v: boolean) => (ghost = v),
   /** 调试用：回到某 z 处的雪沟中心 */
-  center: (z: number) => meanderX(z),
+  center: (z: number) => worldMeander(z),
+  /** 调试用：世界高度采样 */
+  h: (x: number, z: number) => worldH(x, z),
   /** 逐帧轨迹（每 6 帧采样一次，step 时记录） */
   hist: [] as Array<{ z: number; fwd: number; lat: number; g: boolean; crash: number; crashN: number }>,
   step: (n = 60) => {

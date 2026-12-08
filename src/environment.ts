@@ -133,6 +133,23 @@ export interface Env {
   info(): { clock: string; label: string };
   paletteAt(drop: number): { a: Palette; b: Palette; t: number };
   setQuality(high: boolean): void;
+  /** GPU 模式：隐藏 three.js 的天空 / 远景 / 城市（由光线步进着色器绘制） */
+  setOverlay(on: boolean): void;
+  /** GPU 模式每帧读取的当前调色状态 */
+  gpuUniforms(): {
+    sunDir: THREE.Vector3;
+    sunI: number;
+    sunColor: THREE.Color;
+    skyTop: THREE.Color;
+    skyMid: THREE.Color;
+    skyBot: THREE.Color;
+    haze: THREE.Color;
+    fogDensity: number;
+    stars: number;
+    night: number;
+    exposure: number;
+    snow: number;
+  };
   sunLight: THREE.DirectionalLight;
   /** 当前曝光（随时段微调） */
   exposure(): number;
@@ -407,5 +424,37 @@ export function createEnv(scene: THREE.Scene): Env {
     snowMat.size = high ? 0.55 : 0.45;
   }
 
-  return { update, info, paletteAt, setQuality, sunLight, exposure: () => cur.exposure, night: () => night01 };
+  /** GPU 模式：天空 / 远景 / 城市由光线步进着色器绘制，隐藏 three.js 对应物 */
+  function setOverlay(on: boolean) {
+    sky.visible = !on;
+    backdrop.visible = !on;
+    ridgeFar.visible = !on;
+    ridgeNear.visible = !on;
+    cityGroup.visible = !on;
+  }
+
+  /** GPU 模式每帧读取的当前调色状态（three.Color 已是线性值） */
+  function gpuUniforms() {
+    const fog = scene.fog as THREE.FogExp2;
+    return {
+      sunDir: cur.sunDir,
+      sunI: sunLight.intensity,
+      sunColor: skyUniforms.sunColor.value,
+      skyTop: skyUniforms.cTop.value,
+      skyMid: skyUniforms.cMid.value,
+      skyBot: skyUniforms.cBot.value,
+      haze: fog.color,
+      fogDensity: fog.density,
+      stars: skyUniforms.stars.value,
+      night: night01,
+      exposure: cur.exposure,
+      snow: cur.snow,
+    };
+  }
+
+  return {
+    update, info, paletteAt, setQuality, sunLight,
+    exposure: () => cur.exposure, night: () => night01,
+    setOverlay, gpuUniforms,
+  };
 }

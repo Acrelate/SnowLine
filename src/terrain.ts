@@ -125,7 +125,27 @@ export interface Terrain {
   setShadowed(on: boolean): void;
 }
 
-export function createTerrain(scene: THREE.Scene): Terrain {
+export interface TerrainOptions {
+  /** 覆盖地形高度函数（GPU 模式注入高度场镜像） */
+  heightFn?: (x: number, z: number) => number;
+  /** 覆盖雪道中心线 */
+  meanderFn?: (z: number) => number;
+  /** 是否生成地面网格（GPU 模式由光线步进着色器画地面，关掉） */
+  groundMeshes?: boolean;
+}
+
+export function createTerrain(scene: THREE.Scene, opts: TerrainOptions = {}): Terrain {
+  const heightAt = opts.heightFn ?? terrainHeight;
+  const meanderAt = opts.meanderFn ?? meanderX;
+  const ground = opts.groundMeshes !== false;
+  const normalAt = (x: number, z: number) => {
+    const e = 1.3;
+    const hL = heightAt(x - e, z);
+    const hR = heightAt(x + e, z);
+    const hD = heightAt(x, z - e);
+    const hU = heightAt(x, z + e);
+    return { x: (hL - hR) / (2 * e), y: 1, z: (hD - hU) / (2 * e) };
+  };
   const group = new THREE.Group();
   scene.add(group);
 
@@ -169,12 +189,12 @@ export function createTerrain(scene: THREE.Scene): Terrain {
         const vi = iz * (SEG + 1) + ix;
         const x = x0 + ix * step;
         const z = z0 + iz * step;
-        const y = terrainHeight(x, z);
+        const y = heightAt(x, z);
         positions[vi * 3] = x;
         positions[vi * 3 + 1] = y;
         positions[vi * 3 + 2] = z;
 
-        const n = terrainNormal(x, z);
+        const n = normalAt(x, z);
         const steep = clamp01((0.9 - n.y) / 0.34);
         _tmpC.copy(white);
         _tmpC.lerp(ice, steep * 0.6);
@@ -207,7 +227,7 @@ export function createTerrain(scene: THREE.Scene): Terrain {
     const mesh = new THREE.Mesh(geo, snowMat);
     mesh.receiveShadow = true;
     const cgroup = new THREE.Group();
-    cgroup.add(mesh);
+    if (ground) cgroup.add(mesh);
 
     /* --- 树木与岩石布点（确定性） --- */
     const trees: THREE.Matrix4[] = [];
@@ -231,8 +251,8 @@ export function createTerrain(scene: THREE.Scene): Terrain {
         const rRock = hash3(g0 + gx, g1 + gz, 23);
         const px = wx0 + hash3(g0 + gx, g1 + gz, 31) * cell;
         const pz = wz0 + hash3(g0 + gx, g1 + gz, 37) * cell;
-        const ny = terrainNormal(px, pz).y;
-        const off = gullyDist(px, pz);
+        const ny = normalAt(px, pz).y;
+        const off = Math.abs(px - meanderAt(pz));
         const inGully = off < 16;
 
         // 树：雪沟两侧密、沟内几乎无，陡壁见机
@@ -241,7 +261,7 @@ export function createTerrain(scene: THREE.Scene): Terrain {
           const s = 0.75 + hash3(g0 + gx, g1 + gz, 41) * 0.7;
           eul.set(0, hash3(g0 + gx, g1 + gz, 43) * Math.PI * 2, 0);
           q.setFromEuler(eul);
-          m.compose(pv.set(px, terrainHeight(px, pz) - 0.15, pz), q, sc.set(s, s * (0.9 + rTree * 0.5), s));
+          m.compose(pv.set(px, heightAt(px, pz) - 0.15, pz), q, sc.set(s, s * (0.9 + rTree * 0.5), s));
           trees.push(m.clone());
           colliders.push({ x: px, z: pz, r: 0.55 * s + 0.35, low: false });
         }
@@ -250,7 +270,7 @@ export function createTerrain(scene: THREE.Scene): Terrain {
           const s = 0.6 + hash3(g0 + gx, g1 + gz, 47) * 1.6;
           eul.set(hash3(g0 + gx, g1 + gz, 53) * 0.6, hash3(g0 + gx, g1 + gz, 59) * Math.PI * 2, 0);
           q.setFromEuler(eul);
-          m.compose(pv.set(px, terrainHeight(px, pz) - s * 0.45, pz), q, sc.set(s, s * 0.75, s));
+          m.compose(pv.set(px, heightAt(px, pz) - s * 0.45, pz), q, sc.set(s, s * 0.75, s));
           rocks.push(m.clone());
           if (s > 0.9) colliders.push({ x: px, z: pz, r: s * 0.8, low: true });
         }
