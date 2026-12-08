@@ -29,12 +29,16 @@ export interface GpuFrameParams {
   night: number;
   cloudAmt: number;
   fogDensity: number;
+  /** 跑道缓冲窗口起点（米） */
+  runS0: number;
 }
 
 const FLOATS = 15 * 4; // 15 个 vec4
+const RUN_FLOATS = 2048 * 8; // 2048 采样点 × 2 vec4
 
 export interface GpuRenderer {
   frame(p: GpuFrameParams, width: number, height: number): void;
+  updateRuns(data: Float32Array): void;
   destroy(): void;
 }
 
@@ -66,14 +70,21 @@ export async function createGpuRenderer(parent: HTMLElement): Promise<GpuRendere
 
   const GPUBufferUsage: any = (globalThis as any).GPUBufferUsage;
   const ubo: any = device.createBuffer({ size: FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const runsBuf: any = device.createBuffer({ size: RUN_FLOATS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const bind: any = device.createBindGroup({
     layout: pipeline.getBindGroupLayout(0),
-    entries: [{ binding: 0, resource: { buffer: ubo } }],
+    entries: [
+      { binding: 0, resource: { buffer: ubo } },
+      { binding: 1, resource: { buffer: runsBuf } },
+    ],
   });
 
   const data = new Float32Array(FLOATS);
 
   return {
+    updateRuns(d: Float32Array) {
+      device.queue.writeBuffer(runsBuf, 0, d);
+    },
     frame(p: GpuFrameParams, width: number, height: number) {
       canvas.width = width;
       canvas.height = height;
@@ -104,6 +115,7 @@ export async function createGpuRenderer(parent: HTMLElement): Promise<GpuRendere
       f[47] = p.fogDensity;
       f[48] = width;
       f[49] = height;
+      f[50] = p.runS0; // params2.z：跑道缓冲窗口起点
 
       device.queue.writeBuffer(ubo, 0, data);
 

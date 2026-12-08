@@ -41,9 +41,11 @@
 - **音频**：全部 Web Audio 实时合成——风声（带通噪声随速度）、滑行（低通）、压刃刮雪（高频噪声调制）、起跳 / 落地 / 撞树 / 时段风铃，外加夜间氛围垫音。
 - **调试钩子**：`window.__SNOW`（`state()` / `step(n)` / `ghost(v)` / `center(z)` / `h(x,z)` / `key()`），供自动化测试在 RAF 被节流的隐藏页里推帧与截图。
 
-## 关于逆向分析（REA）
+## 关于逆向分析与设计致谢
 
-本次渲染架构升级前，我们用 [REA（Reverse Engineer Anything）](https://github.com/morluto/rea)对原站做了一次纯静态的页面采集与分析（CDP 被动捕获 + 脚本导出检查）。由此确认上游的技术路线——手写 WebGPU/WGSL 光线步进、精选山谷高度场、阴影步进与体积云等**机制事实**，并据此完成了上述原创实现。本仓库未复用上游任何代码、素材或文案。
+- 渲染架构升级前，我们用 [REA（Reverse Engineer Anything）](https://github.com/morluto/rea)对原站做了纯静态的页面采集分析（CDP 被动捕获），确认上游是手写 WebGPU/WGSL 光线步进渲染器。
+- 上游随后以 MIT 协议开源（[huiskylabs/cold-smoke](https://github.com/huiskylabs/cold-smoke)）。本仓库的**跑道类型牌组**机制（10 种跑道、慢速型不相邻、重复间隔、开局 bowl + 早段 steeps 的发牌规则思路）参考其 `03_course.js` 的设计概念后独立实现；昼夜节奏等设计事实亦来自对其源码与文档的阅读。感谢作者开源。
+- 本仓库代码为独立原创实现，未复用上游源码；如想体验原作，请访问[原版雪迹](https://huisky.xyz/cold-smoke/play)。
 
 ## 本地运行
 

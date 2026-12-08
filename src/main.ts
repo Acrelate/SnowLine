@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { smooth01 } from "./noise";
 import { createEnv, PALETTE_STEP } from "./environment";
 import { createTerrain, terrainHeight, terrainNormal, meanderX, findStart } from "./terrain";
-import { gpuHeight, gpuMeander, gpuNormal, gpuStart } from "./gpu/heightfield";
+import { gpuHeight, gpuMeander, gpuNormal, gpuStart, buildRunBuffer, setRunBuffer } from "./gpu/heightfield";
 import { createGpuRenderer, type GpuRenderer } from "./gpu/renderer";
 import { createSkier } from "./skier";
 import { createSpray } from "./spray";
@@ -54,6 +54,21 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(64, innerWidth / innerHeight, 0.1, 4000);
 
 let gpuRenderer: GpuRenderer | null = null;
+let runBufS0 = 0;
+let runData: Float32Array | null = null;
+
+/** 跑道缓冲窗口前移（玩家接近窗口尾部时重建） */
+function ensureRunBuffer(playerS: number) {
+  if (!GPU_MODE) return;
+  if (playerS + 6000 > runBufS0 + 2048 * 8 || playerS - 2000 < runBufS0) {
+    const s0 = Math.max(0, playerS - 2000);
+    const rb = buildRunBuffer(s0, "bowl", runData ? { data: runData, version: 1 } : undefined);
+    runData = rb.data;
+    setRunBuffer(rb, s0);
+    runBufS0 = s0;
+    gpuRenderer?.updateRuns(rb.data);
+  }
+}
 
 const env = createEnv(scene);
 env.setOverlay(GPU_MODE);
@@ -765,6 +780,7 @@ function tickFrame(now: number) {
 
   // WebGPU 光线步进画面（three.js 内容画在其上的透明层）
   if (gpuRenderer && state !== "pause") {
+    ensureRunBuffer(-sk.z);
     camera.updateMatrixWorld();
     const e = camera.matrixWorld.elements;
     const gu = env.gpuUniforms();
@@ -788,8 +804,9 @@ function tickFrame(now: number) {
       stars: gu.stars,
       night: gu.night,
         cloudAmt: Math.min(1, gu.snow * 0.42),
-      fogDensity: gu.fogDensity,
-    }, innerWidth, innerHeight);
+        fogDensity: gu.fogDensity,
+        runS0: runBufS0,
+      }, innerWidth, innerHeight);
   }
 
   renderer.render(scene, camera);
@@ -804,6 +821,7 @@ function tickFrame(now: number) {
       location.replace(location.pathname + "?legacy");
       return;
     }
+    ensureRunBuffer(0);
   }
   resetRun();
   terrain.update(0, 0);

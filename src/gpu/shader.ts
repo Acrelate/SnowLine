@@ -1,5 +1,3 @@
-import { HF } from "./heightfield";
-
 /**
  * 雪线 SNOW LINE —— 原创的 WebGPU 光线步进着色器。
  * 全屏三角形 + 逐像素射线对高度场求交：蜿蜒谷底、两侧山肩、
@@ -32,6 +30,12 @@ fn vnoise(x: f32, y: f32) -> f32 {
   let c = hash2i(ix, iy + 1);
   let d = hash2i(ix + 1, iy + 1);
   return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+// 与 noise.ts 的 fbm(x, y, 2) 同式
+fn fbm2(x: f32, y: f32) -> f32 {
+  let n0 = vnoise(x, y) * 0.5;
+  let n1 = vnoise(x * 2.03 + 19.19, y * 2.01 + 7.47) * 0.25;
+  return (n0 + n1) / 0.75;
 }
 `;
 
@@ -76,66 +80,93 @@ struct U {
   params2: vec4f,  // resX, resY, _, _
 };
 @group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read> runs: array<vec4f>;
 
 ${NOISE_WGSL}
 ${HEIGHT_WGSL}
 
-fn valleyX(z: f32) -> f32 {
-  return ${J(HF.valleyAmp1)} * sin(z * ${J(HF.valleyFreq1)} + ${J(HF.valleyPh1)})
-       + ${J(HF.valleyAmp2)} * sin(z * ${J(HF.valleyFreq2)} + ${J(HF.valleyPh2)});
+// 跑道缓冲采样（与 heightfield.ts 同式）：每个采样点两个 vec4
+fn sampleRunA(s: f32) -> vec4f {  // cx, width, grade, bump
+  let f = (s - u.params2.z) / 8.0;
+  let i = u32(clamp(floor(f), 0.0, 2047.0));
+  let t = clamp(f - f32(i), 0.0, 1.0);
+  return mix(runs[i * 2u], runs[(i + 1u) * 2u], t);
 }
-fn ringCenterZ(z: f32) -> f32 {
-  let k = round((z + 13.0) / ${J(HF.ringPeriod)});
-  return -k * ${J(HF.ringPeriod)} + 13.0;
+fn sampleRunB(s: f32) -> vec4f {  // enc, wall, ridgeMark, 0
+  let f = (s - u.params2.z) / 8.0;
+  let i = u32(clamp(floor(f), 0.0, 2047.0));
+  let t = clamp(f - f32(i), 0.0, 1.0);
+  return mix(runs[i * 2u + 1u], runs[(i + 1u) * 2u + 1u], t);
 }
+
 fn smooth01(a: f32, b: f32, x: f32) -> f32 {
   let t = clamp((x - a) / (b - a), 0.0, 1.0);
   return t * t * (3.0 - 2.0 * t);
 }
 
+// 高度场（米）：s = -z 沿跑道下滑，中心线 / 宽度 / 坡度 / 起伏读跑道缓冲
 fn terrainH(x: f32, z: f32) -> f32 {
-  let cz = valleyX(z);
-  let au = abs(x - cz);
-  let rcz = ringCenterZ(z);
-  let r = length(vec2f(x, z - rcz));
-  let az = atan2(x, z - rcz);
+  let s = -z;
+  let A = sampleRunA(s);
+  let B = sampleRunB(s);
+  let cx = A.x;
+  let width = A.y;
+  let grade = A.z;
+  let bump = A.w;
+  let wall = B.y;
+  let ridgeMark = B.z;
 
-  let w  = (vnoise(x * 0.011 + 0.17, z * 0.011 + 0.63) - 0.5) * ${J(HF.warpAmp)};
-  let wv = (vnoise(x * 0.011 + 1.3,  z * 0.011 + 2.9 ) - 0.5) * ${J(HF.warpAmp)};
-  let qx = x + w;
-  let qy = z + wv;
+  let u0 = x - cx;
+  let au = abs(u0);
+  let skm = s / 1000.0;
 
-  let r0 = ridgeOct(qx, qy, ${J(HF.ridgeFreq[0])}, 1.5, 3);
-  let w1 = min(r0 * 1.75 + 0.18, 1.0);
-  let q1 = vec2f(qx * 0.8 - qy * 0.6, qx * 0.6 + qy * 0.8);
-  let r1 = ridgeOct(q1.x, q1.y, ${J(HF.ridgeFreq[1])}, 1.0, 2) * w1;
-  let w2 = min(r1 * 1.85 + 0.14, 1.0);
-  let q2 = vec2f(qx * 0.6 + qy * 0.8, -qx * 0.8 + qy * 0.6);
-  let r2 = ridgeOct(q2.x, q2.y, ${J(HF.ridgeFreq[2])}, 0.5, 2) * w2;
-  let ridge = r0 * ${J(HF.ridgeW[0])} + r1 * ${J(HF.ridgeW[1])} + r2 * ${J(HF.ridgeW[2])};
+  // 谷底 + 段落坡度
+  var h = -1120.0 - s * (0.22 + grade);
 
-  let floorY = ${J(HF.floorY)} - (-z) * ${J(HF.floorGrade)};
-  let spurEnv = smooth01(0.85, 5.2, au) * smooth01(1.4, 4.6, r);
-  let sideWall = spurEnv * (0.45 + 1.15 * pow(max(ridge, 0.001), 1.3));
+  // 雪道横向：中心微凹；出道渐起坡（窄道 U 形墙更高）
+  let bank = smooth01(width * 0.55, width * 1.6, au) * select(10.0, 26.0, wall > 0.5) * smooth01(2.0, 10.0, au + 4.0);
+  let dip = -0.06 * max(0.0, 1.0 - au / width) * width * 0.08;
+  h = h + bank + dip;
 
+  // 起伏：kickers 少而大 / rollers 波浪 / moguls 密集
+  if (bump > 0.8) {
+    var freq = 0.30;
+    var amp = 1.7;
+    if (bump > 1.2) { freq = 0.16; amp = 2.6; }
+    if (bump > 2.0) { freq = 0.10; amp = 3.4; }
+    h = h + (sin(s * freq) * 0.5 + 0.5) * amp * smooth01(20.0, 60.0, s);
+  }
+  // 山脊段：一道横越跑道的缓棱
+  if (ridgeMark > 0.5) {
+    h = h + exp(-pow((s % 700.0) - 350.0, 2.0) / 4000.0) * 9.0;
+  }
+
+  // 细节噪声
+  h = h + (fbm2(x * 0.012 + 1.3, z * 0.012 + 2.9) - 0.5) * 5.2;
+
+  // 远景山环（视觉层次）
+  let rcS = round((skm + 13.0) / 26.0) * 26.0 - 13.0;
+  let r = length(vec2f(x / 1000.0, skm - rcS));
+  let az = atan2(x / 1000.0, skm - rcS);
+  let ridgeV = (vnoise(x / 1000.0 * 0.026 + 0.11, skm / 1000.0 * 0.026 + 0.27) * 0.5
+    + vnoise((x / 1000.0 * 0.026 + 0.11) * 2.03 + 19.19, (skm / 1000.0 * 0.026 + 0.27) * 2.01 + 7.47) * 0.25
+    + vnoise(((x / 1000.0 * 0.026 + 0.11) * 2.03 + 19.19) * 2.03 + 19.19, ((skm / 1000.0 * 0.026 + 0.27) * 2.01 + 7.47) * 2.01 + 7.47) * 0.125) / 0.875;
+  let spurEnv = smooth01(0.85, 5.2, au / 1000.0) * smooth01(1.4, 4.6, r);
   let dA = (az + 0.20) / 0.18;
   let dB = (az - 0.27) / 0.17;
   let dC = (az + 0.58) / 0.21;
   let dP = (az - 0.02) / 0.09;
   let spireEnv = 0.35 + 0.85 * exp(-dA * dA) + 0.70 * exp(-dB * dB)
                + 0.45 * exp(-dC * dC) - 0.26 * exp(-dP * dP);
-  let horn = pow(max(ridge, 0.001), 1.2);
+  let horn = pow(max(ridgeV, 0.001), 1.2) * 6.5;
   let massif = smooth01(9.5, 20.5, r) * spireEnv * horn * 4.2;
-
   let dBack = az / 0.4;
   let backEnv = 0.5 + 0.5 * exp(-dBack * dBack);
-  let backRange = smooth01(20.0, 33.0, r) * backEnv * pow(max(ridge, 0.001), 1.3) * 4.6;
+  let backRange = smooth01(20.0, 33.0, r) * backEnv * pow(max(ridgeV, 0.001), 1.3) * 13.8;
+  h = h + spurEnv * 300.0 * pow(max(ridgeV, 0.001), 1.2) + max(massif, backRange);
+  h = h - r * r * 78.0;
 
-  let valleyMask = 1.0 - smooth01(0.35, 1.6, au);
-  let moraine = valleyMask * (vnoise(x * 0.09 + 0.31, z * 0.09 + 0.77) - 0.45) * 0.12;
-
-  var h = floorY + sideWall + max(massif, backRange) + moraine - r * r * ${J(HF.curvature)};
-  let maxH = r * ${J(HF.capK)};
+  let maxH = r * 165.0;
   if (h > maxH) { h = maxH + (h - maxH) * 0.14; }
   return h;
 }
