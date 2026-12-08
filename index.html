@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>雪线 SNOW LINE · 程序化滑降</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <!-- HUD -->
+    <div id="hud" class="hidden">
+      <div class="hud-top">
+        <div class="stat big">
+          <label>SPEED</label>
+          <div id="speed">0</div>
+          <span class="unit">KM/H</span>
+        </div>
+        <div class="stat">
+          <label>DROP</label>
+          <div id="drop">0</div>
+          <span class="unit">M</span>
+        </div>
+        <div class="stat">
+          <label>CLOCK</label>
+          <div id="clock">09:40</div>
+          <span class="unit" id="weather">上午 · 小雪</span>
+        </div>
+        <div class="stat air">
+          <label>AIR</label>
+          <div id="air">0.0</div>
+          <span class="unit">S</span>
+        </div>
+      </div>
+      <div id="charge"><i></i></div>
+      <div id="hint">← → 转弯 · ↑ 搓雪减速 · ↓ 压刃 · Shift 加速 · 空格 跳 · V 视角 · Esc 菜单</div>
+      <div id="toast"></div>
+      <div id="crash-banner" class="hidden">摔了一跤 · 爬起来继续</div>
+    </div>
+
+    <!-- 标题页 -->
+    <div id="title" class="overlay">
+      <div class="brand">
+        <div class="cn">雪线</div>
+        <div class="en">SNOW&nbsp;LINE</div>
+        <p class="tag">从上午滑进夜色，沿着一条雪线，一直向下。</p>
+      </div>
+      <div class="menu">
+        <button id="btn-start">开始滑 <kbd>Enter</kbd></button>
+        <button id="btn-help">操作说明 <kbd>H</kbd></button>
+      </div>
+      <p class="foot">
+        山体、天气与声音全部由代码实时生成：无贴图、无模型、无录音，戴耳机体验更好。<br />
+        <span class="dim">玩法致敬 huisky.xyz 的《雪迹 Cold Smoke》；本页代码、视觉与文案为独立原创实现。</span>
+      </p>
+    </div>
+
+    <!-- 暂停菜单 -->
+    <div id="pause" class="overlay hidden">
+      <h2>PAUSED · 暂停</h2>
+      <div class="run-stats">
+        <div><label>落差</label><b id="run-drop">0 m</b></div>
+        <div><label>极速</label><b id="run-top">0 km/h</b></div>
+        <div><label>腾空</label><b id="run-air">0 次</b></div>
+        <div><label>历史最远</label><b id="run-best">0 m</b></div>
+      </div>
+      <div class="menu">
+        <button id="btn-resume">继续滑 <kbd>Esc</kbd></button>
+        <button id="btn-top">回到山顶 <kbd>R</kbd></button>
+        <button id="btn-view">视角：<span id="view-name">跟拍</span> <kbd>V</kbd></button>
+        <button id="btn-sound">声音：<span id="sound-name">开</span> <kbd>M</kbd></button>
+        <button id="btn-fs">全屏 <kbd>F</kbd></button>
+        <button id="btn-help2">操作说明 <kbd>H</kbd></button>
+      </div>
+    </div>
+
+    <!-- 操作说明 -->
+    <div id="help" class="overlay hidden">
+      <h2>CONTROLS · 操作说明</h2>
+      <div class="help-grid">
+        <div class="help-col">
+          <h3>键盘</h3>
+          <table>
+            <tr><td><kbd>←</kbd> <kbd>→</kbd> / <kbd>A</kbd> <kbd>D</kbd></td><td>转弯，按住会持续切进雪里</td></tr>
+            <tr><td><kbd>↓</kbd> / <kbd>S</kbd></td><td>压刃：转弯时按住，弯更急、咬更稳；直线上按住则重心后坐</td></tr>
+            <tr><td><kbd>↑</kbd> / <kbd>W</kbd></td><td>搓雪减速：板头吃雪，把速度磨掉</td></tr>
+            <tr><td><kbd>Shift</kbd></td><td>蹲低加速；速度慢时会自动撑杖</td></tr>
+            <tr><td><kbd>空格</kbd></td><td>跳：按住蓄力，松开起跳</td></tr>
+            <tr><td><kbd>V</kbd> / <kbd>Shift+V</kbd></td><td>切换 / 回退视角</td></tr>
+            <tr><td><kbd>右键拖</kbd> / <kbd>I J K L</kbd></td><td>环顾四周，松手回正</td></tr>
+            <tr><td><kbd>M</kbd> <kbd>F</kbd> <kbd>Esc</kbd> <kbd>R</kbd></td><td>静音 · 全屏 · 暂停 · 回山顶</td></tr>
+          </table>
+        </div>
+        <div class="help-col">
+          <h3>触屏</h3>
+          <table>
+            <tr><td>左手左右推</td><td>转弯：屏幕左半边任意处按住拖动，推得越远转得越急</td></tr>
+            <tr><td>往上推</td><td>搓雪减速</td></tr>
+            <tr><td>往下推</td><td>压刃</td></tr>
+            <tr><td>右下 跳 / 加速</td><td>按住蓄力 / 按住压低</td></tr>
+            <tr><td>两指拖动</td><td>环顾四周</td></tr>
+          </table>
+        </div>
+      </div>
+      <div class="menu">
+        <button id="btn-help-back">返回 <kbd>Esc</kbd></button>
+      </div>
+    </div>
+
+    <!-- 触屏控件 -->
+    <div id="touch" class="hidden">
+      <div id="stick-zone">
+        <div id="stick-base"><i id="stick-knob"></i></div>
+        <div class="stick-label">左右推 转弯 · 上推 减速 · 下推 压刃</div>
+      </div>
+      <div class="touch-buttons">
+        <div id="btn-tuck" class="tbtn">加速</div>
+        <div id="btn-jump" class="tbtn">跳</div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
